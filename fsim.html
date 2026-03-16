@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>In-Flight Tracker: Paris to Tunis (Real-Time)</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body {
+            background-color: #121212;
+            color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        #tv-screen {
+            background-color: #000;
+            width: 850px;
+            height: 500px;
+            border-radius: 20px;
+            border: 10px solid #2c2c2c;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.8), inset 0 0 10px rgba(255,255,255,0.1);
+            position: relative;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #telemetry-bar {
+            background: linear-gradient(to bottom, #1a237e, #0d47a1);
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 15px;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            z-index: 1000;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+        }
+
+        .data-point span {
+            display: block;
+            font-size: 11px;
+            color: #90caf9;
+            margin-bottom: 3px;
+        }
+
+        #map {
+            flex-grow: 1;
+            width: 100%;
+            background-color: #0a192f;
+        }
+
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1000;
+        }
+
+        button {
+            background-color: #ff9800;
+            color: #000;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 30px;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            transition: background-color 0.2s, transform 0.1s;
+        }
+
+        button:hover { background-color: #ffb74d; }
+        button:active { transform: scale(0.95); }
+        button:disabled {
+            background-color: #555;
+            color: #888;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .plane-icon {
+            font-size: 28px;
+            transform: rotate(90deg); 
+            filter: drop-shadow(2px 4px 2px rgba(0,0,0,0.5));
+        }
+    </style>
+</head>
+<body>
+
+    <div id="tv-screen">
+        <div id="telemetry-bar">
+            <div class="data-point">
+                <span>Altitude</span>
+                <div id="alt-display">0 ft</div>
+            </div>
+            <div class="data-point">
+                <span>Ground Speed</span>
+                <div id="speed-display">0 km/h</div>
+            </div>
+            <div class="data-point">
+                <span>Distance</span>
+                <div id="dist-display">1480 km</div>
+            </div>
+            <div class="data-point">
+                <span>ETA</span>
+                <div id="eta-display">--:--</div>
+            </div>
+            <div class="data-point">
+                <span>Local Time</span>
+                <div id="time-display">--:--</div>
+            </div>
+        </div>
+
+        <div id="map"></div>
+
+        <div id="controls">
+            <button id="takeoff-btn">Initiate Takeoff</button>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        const paris = [48.8566, 2.3522];
+        const tunis = [36.8065, 10.1815];
+        const totalDistance = 1480; 
+
+        const map = L.map('map', { zoomControl: false, dragging: false }).setView([42.8, 6.2], 5);
+
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+        }).addTo(map);
+
+        const flightPath = L.polyline([paris, tunis], { color: '#ff9800', weight: 3, dashArray: '10, 10', opacity: 0.6 }).addTo(map);
+        L.circleMarker(paris, { radius: 5, color: '#4caf50', fillOpacity: 1 }).addTo(map).bindPopup('Paris (CDG)');
+        L.circleMarker(tunis, { radius: 5, color: '#f44336', fillOpacity: 1 }).addTo(map).bindPopup('Tunis (TUN)');
+
+        const planeHtmlIcon = L.divIcon({ html: '<div class="plane-icon">✈️</div>', className: '', iconSize: [30, 30], iconAnchor: [15, 15] });
+        const planeMarker = L.marker(paris, { icon: planeHtmlIcon }).addTo(map);
+
+        const altDisplay = document.getElementById('alt-display');
+        const speedDisplay = document.getElementById('speed-display');
+        const distDisplay = document.getElementById('dist-display');
+        const etaDisplay = document.getElementById('eta-display');
+        const timeDisplay = document.getElementById('time-display');
+        const takeoffBtn = document.getElementById('takeoff-btn');
+
+        // Update local time
+        setInterval(() => {
+            const now = new Date();
+            timeDisplay.innerText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }, 1000);
+
+        // --- REAL TIME SETTINGS ---
+        const flightTimeMinutes = 145; // 2 hours and 25 minutes
+        const simulationDuration = flightTimeMinutes * 60 * 1000; // Converted to milliseconds
+        
+        let startTime = null;
+        let animationFrameId;
+
+        function animateFlight(timestamp) {
+            if (!startTime) startTime = timestamp;
+            const elapsed = timestamp - startTime;
+            let progress = elapsed / simulationDuration; 
+
+            if (progress >= 1) progress = 1;
+
+            const currentLat = paris[0] + (tunis[0] - paris[0]) * progress;
+            const currentLon = paris[1] + (tunis[1] - paris[1]) * progress;
+            
+            planeMarker.setLatLng([currentLat, currentLon]);
+
+            if (progress > 0 && progress < 1) {
+                map.panTo([currentLat, currentLon], { animate: false });
+            }
+
+            let currentAlt = 0;
+            let currentSpeed = 0;
+
+            // Takeoff phase (first 5% of the flight - about 7 minutes)
+            if (progress < 0.05) {
+                const phaseProgress = progress / 0.05;
+                currentAlt = phaseProgress * 36000; 
+                currentSpeed = phaseProgress * 850;
+            } 
+            // Landing phase (last 5% of the flight)
+            else if (progress > 0.95) {
+                const phaseProgress = (1 - progress) / 0.05;
+                currentAlt = phaseProgress * 36000;
+                currentSpeed = phaseProgress * 850;
+            } 
+            // Cruising phase (90% of the time)
+            else {
+                currentAlt = 36000 + (Math.random() * 50 - 25); 
+                currentSpeed = 850 + (Math.random() * 10 - 5);
+            }
+
+            const distRemaining = totalDistance * (1 - progress);
+
+            altDisplay.innerText = `${Math.round(currentAlt).toLocaleString()} ft`;
+            speedDisplay.innerText = `${Math.round(currentSpeed)} km/h`;
+            distDisplay.innerText = `${Math.round(distRemaining)} km`;
+
+            if (progress < 1) {
+                animationFrameId = requestAnimationFrame(animateFlight);
+            } else {
+                takeoffBtn.innerText = "Welcome to Tunis";
+                etaDisplay.innerText = "Landed";
+            }
+        }
+
+        takeoffBtn.addEventListener('click', () => {
+            takeoffBtn.disabled = true;
+            takeoffBtn.innerText = "In Flight...";
+            
+            // Calculate and display ETA
+            const etaDate = new Date(Date.now() + simulationDuration);
+            etaDisplay.innerText = etaDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            
+            startTime = null; 
+            requestAnimationFrame(animateFlight);
+        });
+    </script>
+</body>
+</html>
